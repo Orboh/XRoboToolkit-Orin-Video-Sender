@@ -213,6 +213,7 @@ std::unique_ptr<TCPServer> server_ptr;
 std::string send_to_server = "";
 int send_to_port = 0;
 std::string capture_device = "/dev/video0";
+bool sbs_input = false; // capture device already delivers side-by-side stereo
 
 bool initialize_sender() {
   int retry = 10;
@@ -533,7 +534,9 @@ std::string buildPipelineString(const CameraRequestData &config,
   // A wide canvas (e.g. ZED side-by-side 2560x720) means the headset splits
   // it into left/right eye halves. A mono webcam must be duplicated into both
   // halves so the operator sees a flat 2D image instead of broken stereo.
-  bool duplicate = (height > 0) && (width * 3 >= height * 8);
+  // With --sbs the device itself outputs side-by-side stereo (e.g. ZED via
+  // UVC), so the frame passes through at full canvas width unchanged.
+  bool duplicate = !sbs_input && (height > 0) && (width * 3 >= height * 8);
   int eye_width = duplicate ? width / 2 : width;
 
   std::string capture =
@@ -597,6 +600,8 @@ int main(int argc, char *argv[]) {
       send_to_port = std::stoi(argv[++i]);
     } else if (arg == "--device" && i + 1 < argc) {
       capture_device = argv[++i];
+    } else if (arg == "--sbs") {
+      sbs_input = true;
     } else if (arg == "--help") {
       std::cout << "Usage: " << argv[0] << " [options]\n";
       std::cout << "Options:\n";
@@ -608,6 +613,8 @@ int main(int argc, char *argv[]) {
       std::cout << "  --port PORT    Server port\n";
       std::cout << "  --device DEV   V4L2 capture device (default: "
                    "/dev/video0)\n";
+      std::cout << "  --sbs          Device outputs side-by-side stereo "
+                   "(e.g. ZED via UVC); skip mono duplication\n";
       std::cout << "  --help         Show this help message\n";
       return 0;
     }
