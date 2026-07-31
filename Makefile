@@ -14,8 +14,9 @@ APP := OrinVideoSender
 # WebCam
 
 # TCP w/o asio -- pass (Vector x86 build: webcam + x264enc)
+# main_web_listen.cpp = Unity ZEDMINI listen-flow compatible (OPEN_CAMERA protocol)
 SRCS := \
-	main_web_gst.cpp
+	main_web_listen.cpp
 ###############################################################################
 
 ###############################################################################
