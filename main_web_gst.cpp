@@ -93,6 +93,7 @@ int main(int argc, char *argv[]) {
   bool preview_enabled = false;
   std::string server_ip = "127.0.0.1";
   int server_port = 12345;
+  std::string device = "/dev/video0";
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -104,6 +105,8 @@ int main(int argc, char *argv[]) {
       server_ip = argv[++i];
     } else if (arg == "--port" && i + 1 < argc) {
       server_port = std::stoi(argv[++i]);
+    } else if (arg == "--device" && i + 1 < argc) {
+      device = argv[++i];
     } else if (arg == "--help") {
       std::cout << "Usage: " << argv[0] << " [options]\n";
       std::cout << "Options:\n";
@@ -111,6 +114,7 @@ int main(int argc, char *argv[]) {
       std::cout << "  --send         Enable sending encoded video over TCP\n";
       std::cout << "  --server IP    Server IP address (default: 127.0.0.1)\n";
       std::cout << "  --port PORT    Server port (default: 12345)\n";
+      std::cout << "  --device DEV   V4L2 capture device (default: /dev/video0)\n";
       std::cout << "  --help         Show this help message\n";
       return 0;
     }
@@ -135,7 +139,7 @@ int main(int argc, char *argv[]) {
   // replaced with software x264enc. bitrate unit differs: x264enc = kbit/s.
   if (preview_enabled) {
     pipeline_desc =
-        "v4l2src device=/dev/video0 ! "
+        "v4l2src device=" + device + " ! "
         "video/x-raw,width=1280,height=720 ! "
         "videoconvert ! video/x-raw,format=I420 ! "
         "tee name=t "
@@ -146,7 +150,7 @@ int main(int argc, char *argv[]) {
         "sync=false";
   } else {
     pipeline_desc =
-        "v4l2src device=/dev/video0 ! "
+        "v4l2src device=" + device + " ! "
         "video/x-raw,width=1280,height=720 ! "
         "videoconvert ! video/x-raw,format=I420 ! "
         "x264enc tune=zerolatency speed-preset=ultrafast "
