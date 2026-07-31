@@ -131,24 +131,26 @@ int main(int argc, char *argv[]) {
 
   std::string pipeline_desc;
 
+  // x86 (Vector) variant: Jetson-only elements (nvvidconv / nvv4l2h264enc)
+  // replaced with software x264enc. bitrate unit differs: x264enc = kbit/s.
   if (preview_enabled) {
     pipeline_desc =
         "v4l2src device=/dev/video0 ! "
         "video/x-raw,width=1280,height=720 ! "
-        "videoconvert ! "
-        "nvvidconv ! video/x-raw(memory:NVMM),format=NV12 ! "
+        "videoconvert ! video/x-raw,format=I420 ! "
         "tee name=t "
-        "t. ! queue ! nvv4l2h264enc maxperf-enable=1 bitrate=4000000 ! "
+        "t. ! queue ! x264enc tune=zerolatency speed-preset=ultrafast "
+        "bitrate=4000 key-int-max=30 ! "
         "h264parse ! appsink name=mysink emit-signals=true sync=false "
-        "t. ! queue ! nvvidconv ! video/x-raw ! videoconvert ! autovideosink "
+        "t. ! queue ! videoconvert ! autovideosink "
         "sync=false";
   } else {
     pipeline_desc =
         "v4l2src device=/dev/video0 ! "
         "video/x-raw,width=1280,height=720 ! "
-        "videoconvert ! "
-        "nvvidconv ! "
-        "nvv4l2h264enc maxperf-enable=1 bitrate=4000000 ! "
+        "videoconvert ! video/x-raw,format=I420 ! "
+        "x264enc tune=zerolatency speed-preset=ultrafast "
+        "bitrate=4000 key-int-max=30 ! "
         "h264parse ! appsink name=mysink emit-signals=true sync=false";
   }
 
