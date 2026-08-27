@@ -4,6 +4,7 @@
 #include <future>
 #include <iostream>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <thread>
 
@@ -57,6 +58,16 @@ public:
       throw TCPException("Connection failed: " + std::string(strerror(error)));
     }
 
+    // Nagle coalescing adds tens of ms per video frame; frames must leave
+    // immediately. The send timeout keeps a peer that went silent without
+    // FIN (headset sleep) from blocking the GStreamer callback forever.
+    int nodelay = 1;
+    setsockopt(client_socket, IPPROTO_TCP, TCP_NODELAY, &nodelay,
+               sizeof(nodelay));
+    struct timeval snd_timeout {3, 0};
+    setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, &snd_timeout,
+               sizeof(snd_timeout));
+
     connected = true;
     std::cout << "Connected to server " << server_ip << ":" << server_port
               << std::endl;
@@ -88,7 +99,11 @@ public:
                           MSG_NOSIGNAL);
       if (sent < 0) {
         int error = errno;
-        if (error == ECONNRESET || error == EPIPE) {
+        if (error == ECONNRESET || error == EPIPE || error == EAGAIN ||
+            error == EWOULDBLOCK) {
+          // EAGAIN/EWOULDBLOCK here means SO_SNDTIMEO expired: the peer
+          // stopped reading (e.g. headset asleep) — treat as lost so the
+          // streaming loop stops instead of hanging.
           connected = false;
           throw TCPException("Connection lost: " +
                              std::string(strerror(error)));
@@ -226,7 +241,7 @@ public:
       throw TCPException("Bind failed: " + std::string(strerror(errno)));
     }
 
-    if (listen(server_socket, 1) < 0) {
+    if (listen(server_socket, 4) < 0) {
       close(server_socket);
       server_socket = -1;
       throw TCPException("Listen failed: " + std::string(strerror(errno)));
@@ -305,6 +320,22 @@ public:
     if (client_socket < 0) {
       throw TCPException("Accept failed: " + std::string(strerror(errno)));
     }
+
+    // A headset that sleeps mid-session goes silent without FIN; without
+    // keepalive the blocking recv() in handleClient() never returns, the
+    // accept loop never resumes, and every reconnect is refused (observed
+    // 2026-08-25). Keepalive surfaces the dead peer in ~25s (10+5*3).
+    int nodelay = 1;
+    setsockopt(client_socket, IPPROTO_TCP, TCP_NODELAY, &nodelay,
+               sizeof(nodelay));
+    int ka = 1, ka_idle = 10, ka_intvl = 5, ka_cnt = 3;
+    setsockopt(client_socket, SOL_SOCKET, SO_KEEPALIVE, &ka, sizeof(ka));
+    setsockopt(client_socket, IPPROTO_TCP, TCP_KEEPIDLE, &ka_idle,
+               sizeof(ka_idle));
+    setsockopt(client_socket, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl,
+               sizeof(ka_intvl));
+    setsockopt(client_socket, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt,
+               sizeof(ka_cnt));
 
     client_connected = true;
     std::cout << "Client connected from IP: " << inet_ntoa(client_addr.sin_addr)
