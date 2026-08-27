@@ -559,11 +559,13 @@ std::string buildPipelineString(const CameraRequestData &config,
   if (nvenc_enabled) {
     // Jetson hardware encoder. bitrate property is in bps (x264enc takes kbps).
     int bps = config.bitrate >= 1000 ? config.bitrate : 4000000;
+    // preset-id/tuning-info-id are the JetPack 7 (Thor) way to request
+    // low-latency encode; maxperf-enable no longer exists there.
     encode =
         "nvvidconv ! video/x-raw(memory:NVMM),format=I420 ! "
         "nvv4l2h264enc control-rate=1 bitrate=" + std::to_string(bps) +
         " iframeinterval=15 idrinterval=15 insert-sps-pps=true "
-        "maxperf-enable=1 ! " + sink;
+        "preset-id=1 tuning-info-id=3 ! " + sink;
   } else {
     encode =
         "x264enc tune=zerolatency speed-preset=ultrafast bitrate=" +
