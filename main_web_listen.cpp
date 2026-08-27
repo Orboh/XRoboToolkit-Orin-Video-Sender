@@ -551,7 +551,11 @@ std::string buildPipelineString(const CameraRequestData &config,
       std::to_string(kbps) + " key-int-max=15 ! "
       "h264parse config-interval=1 ! "
       "video/x-h264,stream-format=byte-stream,alignment=au ! "
-      "appsink name=mysink emit-signals=true sync=false ";
+      // Orboh local patch (2026-08-24): max-buffers=1 drop=true so a stalled
+      // TCP send drops stale frames instead of queueing them — latency can no
+      // longer accumulate (worst case is a brief artifact until next IDR,
+      // key-int-max=15 = 0.5s at 30fps).
+      "appsink name=mysink emit-signals=true sync=false max-buffers=1 drop=true ";
 
   std::string pipeline_str;
   if (duplicate) {
