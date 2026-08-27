@@ -214,6 +214,7 @@ std::string send_to_server = "";
 int send_to_port = 0;
 std::string capture_device = "/dev/video0";
 bool sbs_input = false; // capture device already delivers side-by-side stereo
+bool nvenc_enabled = false; // Jetson NVENC (nvv4l2h264enc) instead of x264
 
 bool initialize_sender() {
   int retry = 10;
@@ -546,16 +547,28 @@ std::string buildPipelineString(const CameraRequestData &config,
       ",height=" + std::to_string(height) +
       ",framerate=" + std::to_string(fps) + "/1 ! ";
 
-  std::string encode =
-      "x264enc tune=zerolatency speed-preset=ultrafast bitrate=" +
-      std::to_string(kbps) + " key-int-max=15 ! "
+  // max-buffers=1 drop=true: a stalled TCP send drops stale frames instead of
+  // queueing them — latency cannot accumulate (worst case is a brief artifact
+  // until the next IDR, 0.5s at 30fps).
+  const std::string sink =
       "h264parse config-interval=1 ! "
       "video/x-h264,stream-format=byte-stream,alignment=au ! "
-      // Orboh local patch (2026-08-24): max-buffers=1 drop=true so a stalled
-      // TCP send drops stale frames instead of queueing them — latency can no
-      // longer accumulate (worst case is a brief artifact until next IDR,
-      // key-int-max=15 = 0.5s at 30fps).
       "appsink name=mysink emit-signals=true sync=false max-buffers=1 drop=true ";
+
+  std::string encode;
+  if (nvenc_enabled) {
+    // Jetson hardware encoder. bitrate property is in bps (x264enc takes kbps).
+    int bps = config.bitrate >= 1000 ? config.bitrate : 4000000;
+    encode =
+        "nvvidconv ! video/x-raw(memory:NVMM),format=I420 ! "
+        "nvv4l2h264enc control-rate=1 bitrate=" + std::to_string(bps) +
+        " iframeinterval=15 idrinterval=15 insert-sps-pps=true "
+        "maxperf-enable=1 ! " + sink;
+  } else {
+    encode =
+        "x264enc tune=zerolatency speed-preset=ultrafast bitrate=" +
+        std::to_string(kbps) + " key-int-max=15 ! " + sink;
+  }
 
   std::string pipeline_str;
   if (duplicate) {
@@ -606,6 +619,8 @@ int main(int argc, char *argv[]) {
       capture_device = argv[++i];
     } else if (arg == "--sbs") {
       sbs_input = true;
+    } else if (arg == "--nvenc") {
+      nvenc_enabled = true;
     } else if (arg == "--help") {
       std::cout << "Usage: " << argv[0] << " [options]\n";
       std::cout << "Options:\n";
@@ -619,6 +634,8 @@ int main(int argc, char *argv[]) {
                    "/dev/video0)\n";
       std::cout << "  --sbs          Device outputs side-by-side stereo "
                    "(e.g. ZED via UVC); skip mono duplication\n";
+      std::cout << "  --nvenc        Encode with Jetson NVENC "
+                   "(nvv4l2h264enc); Jetson only, default is x264\n";
       std::cout << "  --help         Show this help message\n";
       return 0;
     }
