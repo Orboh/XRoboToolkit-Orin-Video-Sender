@@ -578,7 +578,11 @@ std::string buildPipelineString(const CameraRequestData &config,
         capture + "tee name=eye "
         "eye. ! queue ! comp.sink_0 "
         "eye. ! queue ! comp.sink_1 "
-        "compositor name=comp sink_0::xpos=0 sink_1::xpos=" +
+        // background=black: with a non-16:9 source the aspect-preserving scale
+        // leaves side gaps, and compositor's default background paints them as
+        // a checkerboard — which gets ENCODED into the stream (seen on PICO
+        // with the 640x480 collection composite, 2026-08-28).
+        "compositor name=comp background=black sink_0::xpos=0 sink_1::xpos=" +
         std::to_string(eye_width) + " ! "
         "video/x-raw,format=I420,width=" + std::to_string(width) +
         ",height=" + std::to_string(height) + " ! "
