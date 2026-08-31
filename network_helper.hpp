@@ -3,8 +3,10 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <linux/sockios.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <thread>
 
@@ -83,6 +85,19 @@ public:
   }
 
   bool isConnected() const { return connected; }
+
+  // Bytes accepted by the kernel but not yet ACKed by the peer (SIOCOUTQ):
+  // send buffer + in flight. This is the sender-visible inventory of the whole
+  // path — a receiver that stops consuming surfaces here too, once its TCP
+  // window fills and flow control pushes back. -1 when unavailable.
+  int queuedSendBytes() const {
+    if (!connected || client_socket < 0)
+      return -1;
+    int outq = 0;
+    if (ioctl(client_socket, SIOCOUTQ, &outq) < 0)
+      return -1;
+    return outq;
+  }
 
   void sendData(const char *data, uint32_t size) {
     if (!connected) {

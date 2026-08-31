@@ -216,6 +216,23 @@ std::string capture_device = "/dev/video0";
 bool sbs_input = false; // capture device already delivers side-by-side stereo
 bool nvenc_enabled = false; // Jetson NVENC (nvv4l2h264enc) instead of x264
 
+// Backpressure drain. Latency lives in the TCP path's FIFO queues (send
+// buffer -> Wi-Fi -> receiver buffer -> decoder); TCP never discards accepted
+// bytes and the headset decodes every frame at the production rate, so a
+// transient stall becomes a PERMANENT latency offset (only a re-listen used
+// to clear it). Fix: watch the socket's unacked backlog (SIOCOUTQ); above the
+// high mark stop sending so the receiver can drain, then resume from a forced
+// IDR once below the low mark. The operator sees a sub-second freeze instead
+// of a permanent lag. Defaults: at 4Mbps, 192KB is ~400ms of video.
+int outq_high_kb = 192; // enter drain above this backlog (0 disables)
+int outq_low_kb = 32;   // resume (at an IDR) below this backlog
+static bool drain_active = false;
+static bool drain_idr_requested = false;
+static long drain_skipped = 0;
+static int drain_min_outq = 0;
+static std::chrono::steady_clock::time_point drain_started;
+static std::chrono::steady_clock::time_point drain_last_progress;
+
 bool initialize_sender() {
   int retry = 10;
   while (retry > 0 && !sender_ptr && !stop_requested.load()) {
@@ -403,15 +420,81 @@ GstFlowReturn on_new_sample(GstAppSink *sink, gpointer user_data) {
 
     if (send_enabled.load() && sender_ptr && sender_ptr->isConnected() &&
         data && size > 0) {
-      try {
-        std::vector<uint8_t> packet(4 + size);
-        packet[0] = (size >> 24) & 0xFF;
-        packet[1] = (size >> 16) & 0xFF;
-        packet[2] = (size >> 8) & 0xFF;
-        packet[3] = (size)&0xFF;
-        std::copy(data, data + size, packet.begin() + 4);
+      bool skip = false;
+      int outq = outq_high_kb > 0 ? sender_ptr->queuedSendBytes() : -1;
+      if (outq >= 0) {
+        auto now = std::chrono::steady_clock::now();
+        bool keyframe =
+            !GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT);
+        if (!drain_active && outq > outq_high_kb * 1024) {
+          drain_active = true;
+          drain_idr_requested = false;
+          drain_skipped = 0;
+          drain_min_outq = outq;
+          drain_started = drain_last_progress = now;
+          std::cout << "[backpressure] socket backlog " << outq / 1024
+                    << "KB > " << outq_high_kb
+                    << "KB: pausing frames so the receiver can drain"
+                    << std::endl;
+        }
+        if (drain_active) {
+          if (outq < drain_min_outq) {
+            drain_min_outq = outq;
+            drain_last_progress = now;
+          }
+          if (outq > outq_low_kb * 1024) {
+            skip = true;
+            ++drain_skipped;
+            // A peer that stopped reading never drains. While skipping we
+            // never call send(), so its 3s timeout can't fire — this check
+            // replaces it (same outcome as the TCP-error path below).
+            if (now - drain_last_progress > std::chrono::seconds(5)) {
+              std::cerr << "[backpressure] backlog stuck at " << outq / 1024
+                        << "KB for 5s: treating the peer as dead" << std::endl;
+              drain_active = false;
+              streaming_active.store(false);
+            }
+          } else {
+            // Backlog cleared. Resume on a keyframe only: a P-frame would
+            // reference frames the receiver never got (corrupted image).
+            if (!drain_idr_requested) {
+              gst_element_send_event(
+                  GST_ELEMENT(sink),
+                  gst_event_new_custom(
+                      GST_EVENT_CUSTOM_UPSTREAM,
+                      gst_structure_new("GstForceKeyUnit", "running-time",
+                                        G_TYPE_UINT64, GST_CLOCK_TIME_NONE,
+                                        "all-headers", G_TYPE_BOOLEAN, TRUE,
+                                        "count", G_TYPE_UINT, 0u, NULL)));
+              drain_idr_requested = true;
+            }
+            if (keyframe) {
+              auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - drain_started)
+                            .count();
+              std::cout << "[backpressure] resumed at IDR after "
+                        << drain_skipped << " skipped frames (" << ms << "ms)"
+                        << std::endl;
+              drain_active = false;
+            } else {
+              skip = true;
+              ++drain_skipped;
+            }
+          }
+        }
+      }
 
-        sender_ptr->sendData(packet);
+      try {
+        if (!skip) {
+          std::vector<uint8_t> packet(4 + size);
+          packet[0] = (size >> 24) & 0xFF;
+          packet[1] = (size >> 16) & 0xFF;
+          packet[2] = (size >> 8) & 0xFF;
+          packet[3] = (size)&0xFF;
+          std::copy(data, data + size, packet.begin() + 4);
+
+          sender_ptr->sendData(packet);
+        }
       } catch (const TCPException &e) {
         std::cerr << "TCP error in on_new_sample: " << e.what() << std::endl;
         // Don't quit the whole program, just stop streaming
@@ -627,6 +710,10 @@ int main(int argc, char *argv[]) {
       sbs_input = true;
     } else if (arg == "--nvenc") {
       nvenc_enabled = true;
+    } else if (arg == "--outq-high-kb" && i + 1 < argc) {
+      outq_high_kb = std::stoi(argv[++i]);
+    } else if (arg == "--outq-low-kb" && i + 1 < argc) {
+      outq_low_kb = std::stoi(argv[++i]);
     } else if (arg == "--help") {
       std::cout << "Usage: " << argv[0] << " [options]\n";
       std::cout << "Options:\n";
@@ -642,6 +729,10 @@ int main(int argc, char *argv[]) {
                    "(e.g. ZED via UVC); skip mono duplication\n";
       std::cout << "  --nvenc        Encode with Jetson NVENC "
                    "(nvv4l2h264enc); Jetson only, default is x264\n";
+      std::cout << "  --outq-high-kb N  Pause sending when the TCP backlog "
+                   "exceeds N KB (default 192, 0 disables)\n";
+      std::cout << "  --outq-low-kb N   Resume (from an IDR) when the backlog "
+                   "falls below N KB (default 32)\n";
       std::cout << "  --help         Show this help message\n";
       return 0;
     }
@@ -764,6 +855,11 @@ void streamingThreadFunction() {
     GstElement *appsink = gst_bin_get_by_name(GST_BIN(pipeline), "mysink");
 
     g_signal_connect(appsink, "new-sample", G_CALLBACK(on_new_sample), nullptr);
+
+    // Fresh stream, fresh backpressure state (a re-listen empties the path).
+    drain_active = false;
+    drain_idr_requested = false;
+
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
 
     std::cout << "Starting streaming loop..." << std::endl;
