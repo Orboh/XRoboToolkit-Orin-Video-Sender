@@ -13,17 +13,18 @@ APP := OrinVideoSender
 ###############################################################################
 # WebCam
 
-# # TCP w/o asio -- pass
-# SRCS := \
-# 	main_web_gst.cpp
+# TCP w/o asio -- pass (Vector x86 build: webcam + x264enc)
+# main_web_listen.cpp = Unity ZEDMINI listen-flow compatible (OPEN_CAMERA protocol)
+SRCS := \
+	main_web_listen.cpp
 ###############################################################################
 
 ###############################################################################
 # ZED
 
-# TCP w/o asio -- pass
-SRCS := \
- 	main_zed_tcp.cpp
+# # TCP w/o asio -- pass
+# SRCS := \
+#  	main_zed_tcp.cpp
 
 #SRCS := \
 	main_zed_tcp_zmq.cpp
@@ -55,23 +56,17 @@ CPPFLAGS := -std=c++11 \
 # Compiler flags
 CXXFLAGS := -Wall -Wextra -O2 -g
 
-# FFmpeg flags
-CXXFLAGS += $(shell pkg-config --cflags libavcodec libavformat libavutil libswscale libavdevice 2>/dev/null || echo "")
+# FFmpeg flags (not needed for webcam/x264enc build)
+# CXXFLAGS += $(shell pkg-config --cflags libavcodec libavformat libavutil libswscale libavdevice 2>/dev/null || echo "")
 
-# Library paths and libraries
-LDFLAGS := -L/usr/local/zed/lib \
-	-L/usr/local/cuda/lib64
-	# -L/usr/lib/aarch64-linux-gnu
+# Library paths and libraries (ZED/CUDA paths unused in webcam build)
+LDFLAGS :=
 
-# FFmpeg libraries (must come first to avoid conflicts)
-LDFLAGS += $(shell pkg-config --libs libavcodec libavformat libavutil libswscale libavdevice 2>/dev/null || echo "-lavcodec -lavformat -lavutil -lswscale -lavdevice")
+# FFmpeg libraries (unused in webcam build)
+# LDFLAGS += $(shell pkg-config --libs libavcodec libavformat libavutil libswscale libavdevice 2>/dev/null || echo "-lavcodec -lavformat -lavutil -lswscale -lavdevice")
 
-# Core libraries
-LDFLAGS += -lsl_zed \
-	-lcuda -lcudart \
-	-lopencv_core -lopencv_imgproc -lopencv_videoio -lopencv_imgcodecs \
-	-lssl -lcrypto \
-	-lpthread \
+# Core libraries (webcam build: no ZED/CUDA/OpenCV/OpenSSL)
+LDFLAGS += -lpthread \
 	-lstdc++
 
 # GStreamer libraries
